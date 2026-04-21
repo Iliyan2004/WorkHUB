@@ -1,5 +1,5 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
-import { useEffect } from 'react'
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { fetchCloudState, isCloudSyncConfigured, saveCloudState } from './lib/cloudSync'
 
 type View = 'dashboard' | 'calendar'
 
@@ -33,6 +33,12 @@ type EventFormData = {
   category: string
 }
 
+type PersistedState = {
+  tasks: Task[]
+  messages: Message[]
+  events: Event[]
+}
+
 const initialTasks: Task[] = []
 const initialMessages: Message[] = []
 const initialEvents: Event[] = []
@@ -47,9 +53,10 @@ function App() {
   const [view, setView] = useState<View>('dashboard')
   const [isEventModalOpen, setIsEventModalOpen] = useState(false)
   const [selectedEvent, setSelectedEvent] = useState<Event | null>(null)
-  const [tasks] = useState<Task[]>(() => readStorage(STORAGE_KEYS.tasks, initialTasks))
-  const [messages] = useState<Message[]>(() => readStorage(STORAGE_KEYS.messages, initialMessages))
+  const [tasks, setTasks] = useState<Task[]>(() => readStorage(STORAGE_KEYS.tasks, initialTasks))
+  const [messages, setMessages] = useState<Message[]>(() => readStorage(STORAGE_KEYS.messages, initialMessages))
   const [events, setEvents] = useState<Event[]>(() => readStorage(STORAGE_KEYS.events, initialEvents))
+  const [hasHydratedCloud, setHasHydratedCloud] = useState(false)
   const today = useMemo(() => new Date(), [])
   const [displayedMonth, setDisplayedMonth] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1))
   const [selectedDay, setSelectedDay] = useState(() => today.getDate())
@@ -63,6 +70,40 @@ function App() {
 
   const todaysEvents = useMemo(() => events.filter((event) => event.day === currentDay), [events, currentDay])
   const selectedDayEvents = useMemo(() => events.filter((event) => event.day === selectedDay), [events, selectedDay])
+
+  useEffect(() => {
+    let isCancelled = false
+
+    const hydrateCloudState = async () => {
+      if (!isCloudSyncConfigured()) {
+        setHasHydratedCloud(true)
+        return
+      }
+
+      try {
+        const cloudState = await fetchCloudState<PersistedState>()
+        if (isCancelled || !cloudState) {
+          return
+        }
+
+        setTasks(Array.isArray(cloudState.tasks) ? cloudState.tasks : initialTasks)
+        setMessages(Array.isArray(cloudState.messages) ? cloudState.messages : initialMessages)
+        setEvents(Array.isArray(cloudState.events) ? cloudState.events : initialEvents)
+      } catch {
+        // Keep local data if cloud pull fails.
+      } finally {
+        if (!isCancelled) {
+          setHasHydratedCloud(true)
+        }
+      }
+    }
+
+    void hydrateCloudState()
+
+    return () => {
+      isCancelled = true
+    }
+  }, [])
 
   const handleDeleteEvent = (eventId: number) => {
     setEvents((current) => current.filter((event) => event.id !== eventId))
@@ -80,6 +121,20 @@ function App() {
   useEffect(() => {
     writeStorage(STORAGE_KEYS.messages, messages)
   }, [messages])
+
+  useEffect(() => {
+    if (!hasHydratedCloud || !isCloudSyncConfigured()) {
+      return
+    }
+
+    const payload: PersistedState = {
+      tasks,
+      messages,
+      events,
+    }
+
+    void saveCloudState(payload)
+  }, [hasHydratedCloud, tasks, messages, events])
 
   const handleCreateEvent = (formData: EventFormData) => {
     setEvents((current) => {
